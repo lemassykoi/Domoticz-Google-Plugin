@@ -95,8 +95,6 @@ except Exception as err:
     voiceEnabled = False
     voiceError = str(err)
 
-KB_TO_XMIT = 1024 * 16
-
 DEV_STATUS  = "-1"
 DEV_VOLUME  = "-2"
 DEV_PLAYING = "-3"
@@ -559,6 +557,7 @@ class BasePlugin:
         self.googleDevices = {}
         self.castBrowser = None
         self.messageServer = None
+        self.messageConnections = {}
         self.messageQueue = None
         self.messageThread = None
         self.stop_event = _threading.Event()
@@ -649,6 +648,8 @@ class BasePlugin:
                         sawPlaying = False
                         durationSet = False
                         retryAttempted = False
+                        playbackEndedEarly = False
+                        maxPosition = 0.0
                         waitStart = time.time()
                         endTime = time.time() + max(15, estimatedDuration + 10)
                         playbackCompleted = False
@@ -659,15 +660,35 @@ class BasePlugin:
                                 break
                             if mc.status.player_is_playing or mc.status.player_is_paused:
                                 sawPlaying = True
+                                if mc.status.adjusted_current_time is not None:
+                                    maxPosition = max(maxPosition, mc.status.adjusted_current_time)
                             if sawPlaying and not durationSet and mc.status.duration is not None:
                                 endTime = time.time() + mc.status.duration + 5
                                 durationSet = True
                             if sawPlaying and mc.status.player_is_idle:
-                                playbackCompleted = True
+                                idleReason = mc.status.idle_reason
+                                currentTime = max(maxPosition, mc.status.adjusted_current_time or 0)
+                                duration = mc.status.duration
+                                normalCompletion = idleReason in (None, 'FINISHED')
+                                if duration is not None and duration > 0 and idleReason != 'FINISHED':
+                                    normalCompletion = currentTime + 1 >= duration
+                                if normalCompletion:
+                                    playbackCompleted = True
+                                    break
+                                if not retryAttempted:
+                                    playbackEndedEarly = True
+                                    sawPlaying = False
+                                    durationSet = False
+                                    continue
+                                Domoticz.Error(f"[{self.googleDevices[uuid].Name}] Playback ended early (idle reason: {idleReason}, position: {currentTime}, duration: {duration})")
                                 break
-                            if not sawPlaying and not retryAttempted and time.time() - waitStart > 10:
+                            if (playbackEndedEarly or (not sawPlaying and time.time() - waitStart > 10)) and not retryAttempted:
                                 retryAttempted = True
-                                Domoticz.Log(f"[{self.googleDevices[uuid].Name}] Playback not started after 10s, retrying play_media...")
+                                playbackEndedEarly = False
+                                Domoticz.Log(f"[{self.googleDevices[uuid].Name}] Playback did not complete, retrying play_media...")
+                                sawPlaying = False
+                                durationSet = False
+                                maxPosition = 0.0
                                 try:
                                     cacheBuster = str(int(time.time() * 1000))
                                     mediaUrl = f"http://{ipAddress}:{ipPort}/{uuid}.mp3?t={cacheBuster}"
@@ -677,6 +698,7 @@ class BasePlugin:
                                     endTime = time.time() + max(15, estimatedDuration + 10)
                                 except Exception as e:
                                     Domoticz.Error(f"[{self.googleDevices[uuid].Name}] Retry play_media failed: {e}")
+                                    break
                             if sawPlaying:
                                 if mc.status.duration is not None:
                                     Domoticz.Debug(f"Playing ({str(mc.status.adjusted_current_time)[:4]} of {mc.status.duration}, timeout in {str(endTime - time.time())[:4]} seconds)")
@@ -692,7 +714,7 @@ class BasePlugin:
                                 UpdateDevice(playingUnit, 0, '0', 0)
 
                         if not self.stop_event.is_set():
-                            self.stop_event.wait(2.0)
+                            self.stop_event.wait(3.0)
                         self.googleDevices[uuid].RestoreState(self.stop_event)
 
                         if playbackCompleted:
@@ -840,7 +862,8 @@ class BasePlugin:
                         if parts[1]:
                             fileEndPosition = min(int(parts[1]), messageFileSize - 1)
                         else:
-                            fileEndPosition = min(fileStartPosition + KB_TO_XMIT - 1, messageFileSize - 1)
+                            # Open-ended ranges must continue through EOF.
+                            fileEndPosition = messageFileSize - 1
                         chunkSize = fileEndPosition - fileStartPosition + 1
                         messageFile = open(filePath, mode='rb')
                         messageFile.seek(fileStartPosition)
@@ -998,9 +1021,13 @@ class BasePlugin:
         if Connection.Name == "DomoticzPlanHTTP":
             self.planMgr.on_connect(Status, Description)
             return
+        if self.messageServer is not None and Connection.Parent == self.messageServer:
+            # Keep the accepted connection alive until its response is sent.
+            self.messageConnections[Connection.Name] = Connection
         Domoticz.Debug(f"{Connection.Address}:{Connection.Port} Connection established")
 
     def onDisconnect(self, Connection):
+        self.messageConnections.pop(Connection.Name, None)
         Domoticz.Debug(f"{Connection.Address}:{Connection.Port} Connection disconnected")
 
     def onStop(self):
@@ -1035,6 +1062,14 @@ class BasePlugin:
             if self.messageThread.is_alive():
                 Domoticz.Error("GoogleNotify thread did not stop in time")
         self.messageThread = None
+
+        if self.messageServer is not None:
+            try:
+                self.messageServer.Disconnect()
+            except Exception as err:
+                Domoticz.Error(f"onStop message server disconnect: {err}")
+            self.messageServer = None
+        self.messageConnections.clear()
 
         plugin_threads = [t for t in _threading.enumerate()
                           if t is not _threading.current_thread() and t.name != "MainThread"]

@@ -4,7 +4,7 @@
 
 When a notification is sent, the plugin:
 1. Generates an MP3 file using Google Text-to-Speech (gTTS)
-2. Starts an HTTP server on a random port (10001–19999) to serve the file
+2. Starts an HTTP server on the configured TTS media server port (default `15555`) to serve the file
 3. Saves the device's current volume/app state
 4. Sets the notification volume (Mode3 parameter)
 5. Tells the Google device to play the MP3 from `http://<pi-ip>:<port>/<uuid>.mp3`
@@ -151,9 +151,9 @@ return commandArray
 - Ensure `gTTS` is installed: `pip install gTTS --break-system-packages` (sudo if used in root env)
 
 ### Message is cut short
-- The plugin chunks the MP3 file over HTTP in 16KB pieces
-- Check for "No transport" errors in the log — this means a TCP connection dropped during file transfer
-- The Google device retries automatically, but if all retries fail the audio may be incomplete
+- Check for "No transport" errors in the log — these indicate that an HTTP response was dropped during MP3 transfer
+- Open-ended HTTP ranges are served through EOF, and accepted connections are retained until the response is sent
+- Playback is retried once after an early termination; if it still fails, check the speaker connection and enable Debug for more detail
 
 ### "timed out" in log
 - The playback exceeded the expected duration + 5 seconds safety margin

@@ -135,9 +135,9 @@ curl "http://DOMOTICZ_IP:PORT/json.htm?type=command&param=sendnotification&subje
 - Check the Domoticz log for `gtts module import error` messages
 
 ### Notification cut short or "timed out"
-- The plugin waits for playback duration + 5 seconds. Network latency may cause timeouts
-- Check for TCP connection drops in the log
-- The message may still have played correctly on the speaker
+- Check for `No transport` errors while the MP3 is being served
+- Playback is retried once after an early termination, and the MP3 remains available through the speaker buffer flush
+- If it still fails, check the speaker connection and enable Debug for HTTP and playback details
 
 ### Plugin won't restart after config change
 - Python 3.13: zeroconf C extensions can't reload into a new sub-interpreter
